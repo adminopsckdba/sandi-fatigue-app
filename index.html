@@ -119,7 +119,7 @@
 
       <!-- Voice Evidence: Rekam Langsung & Tombol Reset -->
       <div class="border-2 border-dashed border-slate-600 rounded-2xl p-4 bg-slate-900/40">
-        <label class="block text-xs font-bold text-amber-400 uppercase tracking-wider mb-2">EVIDENCE VOICE (REKAM LANGSUNG / UPLOAD FILE)</label>
+        <label class="block text-xs font-bold text-amber-400 uppercase tracking-wider mb-2">EVIDENCE VOICE (REKAM LANGSUNG / UPLOAD FILE MAX 5MB)</label>
         
         <div class="flex flex-wrap gap-2.5 mb-3">
           <button type="button" id="btnRecord" onclick="toggleRecording()" class="bg-rose-600 hover:bg-rose-700 text-white px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 shadow transition">
@@ -198,6 +198,7 @@
 
   <script>
     const GAS_URL = "https://script.google.com/macros/s/AKfycbyBOpajdZ7MhwxZoJ5e184xHAFGJggeH8hual9nG_aO2jQXU5w0dOP9fMj2HqET55nf/exec";
+    const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024; // Limit 5 MB
 
     let masterKaryawan = JSON.parse(localStorage.getItem("masterKaryawan") || "[]");
     let rosterData = JSON.parse(localStorage.getItem("rosterData") || "[]");
@@ -363,15 +364,14 @@
       if (btnRefresh) btnRefresh.textContent = "↻ Memuat...";
 
       const selectedDate = document.getElementById("dashDate").value || today;
-      const monthParam = selectedDate.slice(0, 7);
 
       try {
-        const res = await fetch(`${GAS_URL}?month=${encodeURIComponent(monthParam)}`);
+        const res = await fetch(`${GAS_URL}?date=${encodeURIComponent(selectedDate)}`);
         const json = await res.json();
         if (json.status === "success") {
           masterKaryawan = json.karyawan;
           rosterData = applyOptimisticOverlay(json.roster);
-          loadedMonth = json.month || monthParam;
+          loadedMonth = json.month || selectedDate.slice(0, 7);
           localStorage.setItem("masterKaryawan", JSON.stringify(masterKaryawan));
           localStorage.setItem("rosterData", JSON.stringify(rosterData));
           localStorage.setItem("loadedMonth", loadedMonth);
@@ -392,9 +392,13 @@
       dlPengawas.innerHTML = "";
       dlOperator.innerHTML = "";
 
+      const supervisorKeywords = ["PENGAWAS", "SUPERVISOR", "FOREMAN", "LEADER", "SPV"];
+
       masterKaryawan.forEach(k => {
         const opt = `<option value="${k.sn}">${k.sn} - ${k.nama}</option>`;
-        if (k.jabatan.toUpperCase().includes("PENGAWAS")) {
+        const isSupervisor = supervisorKeywords.some(kw => k.jabatan.toUpperCase().includes(kw));
+        
+        if (isSupervisor) {
           dlPengawas.innerHTML += opt;
         } else {
           dlOperator.innerHTML += opt;
@@ -416,7 +420,6 @@
       if (!isRecording) {
         try {
           const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-          // Gunakan bitrate 24kbps khusus suara agar ukuran file kecil & upload cepat
           const options = MediaRecorder.isTypeSupported("audio/webm")
             ? { mimeType: "audio/webm", audioBitsPerSecond: 24000 }
             : { audioBitsPerSecond: 24000 };
@@ -438,6 +441,7 @@
           btn.classList.replace("bg-rose-600", "bg-amber-600");
           status.textContent = "🔴 Sedang merekam suara Sandi Fatigue...";
           btnReset.classList.add("hidden");
+
         } catch (err) {
           alert("Gagal mengakses mikrofon. Izinkan akses mic di browser HP Anda.");
         }
@@ -469,6 +473,13 @@
     function handleFileUpload(event) {
       const file = event.target.files[0];
       if (!file) return;
+
+      if (file.size > MAX_FILE_SIZE_BYTES) {
+        alert("Ukuran file audio terlalu besar! Maksimal 5 MB.");
+        event.target.value = "";
+        return;
+      }
+
       currentAudioBlob = file;
       currentFileName = file.name;
       showAudioPreview(file, file.name);
@@ -478,7 +489,7 @@
       const preview = document.getElementById("audioPreview");
       preview.src = URL.createObjectURL(blob);
       preview.classList.remove("hidden");
-      document.getElementById("recordStatus").textContent = `✅ File siap dikirim: ${name}`;
+      document.getElementById("recordStatus").textContent = `✅ File siap dikirim: ${name} (${(blob.size / 1024 / 1024).toFixed(2)} MB)`;
       document.getElementById("btnResetAudio").classList.remove("hidden");
     }
 
@@ -529,6 +540,11 @@
         return;
       }
 
+      if (currentAudioBlob && currentAudioBlob.size > MAX_FILE_SIZE_BYTES) {
+        alert("Ukuran file audio melebihi batas 5 MB. Kurangi durasi rekaman.");
+        return;
+      }
+
       const btn = document.getElementById("btnSubmit");
       btn.disabled = true;
       btn.textContent = "Memproses...";
@@ -554,7 +570,7 @@
         fileName: currentFileName
       };
 
-      // 1. OPTIMISTIC UI: Langsung perbarui dashboard & reset form seketika tanpa menunggu jaringan
+      // 1. OPTIMISTIC UI: Langsung perbarui dashboard & reset form seketika
       applyOptimisticSubmit(payload);
       resetForm();
       resetAudioRecording();
@@ -571,7 +587,6 @@
             body: JSON.stringify(payload)
           });
           showToast("✅ Terkirim ke Server!");
-          // Sinkronkan link Google Drive dari server setelah beberapa detik
           setTimeout(fetchMasterAndRoster, 3500);
         } catch (err) {
           await saveToOfflineQueue(payload);
@@ -689,8 +704,8 @@
       }
     }
 
-    // --- AUTO REFRESH DASHBOARD ---
-    const AUTO_REFRESH_MS = 45000; // Refresh otomatis setiap 45 detik
+    // AUTO REFRESH DASHBOARD
+    const AUTO_REFRESH_MS = 45000;
     let autoRefreshTimer = null;
 
     function isDashboardActive() {
@@ -714,7 +729,6 @@
       }
     }
 
-    // Refresh otomatis saat pengguna kembali membuka tab/aplikasi setelah berpindah aplikasi
     document.addEventListener("visibilitychange", () => {
       if (isDashboardActive()) {
         fetchMasterAndRoster();
