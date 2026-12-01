@@ -161,7 +161,10 @@
           <div class="bg-rose-950/40 px-2.5 py-1 rounded-lg border border-rose-900/60"><span class="block text-[10px] text-rose-400">Belum</span><b id="statBelum" class="text-sm text-rose-400">0</b></div>
           <div class="bg-amber-950/40 px-2.5 py-1 rounded-lg border border-amber-900/60"><span class="block text-[10px] text-amber-400">Persen</span><b id="statPersen" class="text-sm text-amber-400">0%</b></div>
         </div>
-        <button onclick="fetchMasterAndRoster()" class="bg-slate-700 hover:bg-slate-600 text-white px-3 py-2 rounded-lg text-xs font-bold shadow transition">↻ Refresh</button>
+        <div class="flex flex-col items-end gap-1">
+          <button onclick="fetchMasterAndRoster()" id="btnRefresh" class="bg-slate-700 hover:bg-slate-600 text-white px-3 py-2 rounded-lg text-xs font-bold shadow transition">↻ Refresh</button>
+          <span id="lastSyncInfo" class="text-[10px] text-slate-400 font-medium">Auto-refresh: 45d</span>
+        </div>
       </div>
 
       <div class="table-container border border-slate-700 rounded-xl bg-slate-900/40">
@@ -199,6 +202,7 @@
     let masterKaryawan = JSON.parse(localStorage.getItem("masterKaryawan") || "[]");
     let rosterData = JSON.parse(localStorage.getItem("rosterData") || "[]");
     let loadedMonth = localStorage.getItem("loadedMonth") || "";
+    let optimisticUpdates = JSON.parse(localStorage.getItem("optimisticUpdates") || "{}");
     let currentAudioBlob = null;
     let currentFileName = "";
     let mediaRecorder = null;
@@ -232,6 +236,113 @@
       }
     }
 
+    function updateLastSyncLabel() {
+      const el = document.getElementById("lastSyncInfo");
+      if (!el) return;
+      const now = new Date();
+      const hh = String(now.getHours()).padStart(2, "0");
+      const mm = String(now.getMinutes()).padStart(2, "0");
+      const ss = String(now.getSeconds()).padStart(2, "0");
+      el.textContent = `Terakhir sync: ${hh}:${mm}:${ss} • Auto 45d`;
+    }
+
+    function applyOptimisticOverlay(list) {
+      const nowMs = Date.now();
+      let changed = false;
+
+      const merged = list.map(item => {
+        const key = `${item.date}_${item.shift}_${item.snPengawas}`;
+        const opt = optimisticUpdates[key];
+        if (!opt) return item;
+
+        // Jika server sudah mencatat SUDAH dengan link valid (atau lebih dari 5 menit), hapus cache optimis
+        if (item.status === "SUDAH" && (item.evidence?.startsWith("http") || nowMs - opt.ts > 300000)) {
+          delete optimisticUpdates[key];
+          changed = true;
+          return item;
+        }
+
+        // Jika server belum selesai menyimpan (masih BELUM), tampilkan data optimis seketika
+        if (item.status !== "SUDAH" && nowMs - opt.ts <= 300000) {
+          return {
+            ...item,
+            idUnit: opt.idUnit || item.idUnit,
+            snOperator: opt.snOperator || item.snOperator,
+            namaOperator: opt.namaOperator || item.namaOperator,
+            sesuai: opt.sesuai || item.sesuai,
+            status: "SUDAH",
+            evidence: opt.evidence || item.evidence
+          };
+        }
+
+        return item;
+      });
+
+      if (changed) {
+        localStorage.setItem("optimisticUpdates", JSON.stringify(optimisticUpdates));
+      }
+      return merged;
+    }
+
+    function applyOptimisticSubmit(payload) {
+      const key = `${payload.date}_${payload.shift}_${payload.snPengawas}`;
+      const evidenceText = payload.audioBase64
+        ? "⏳ Mengunggah audio ke Drive..."
+        : "WAITING EVIDENCE (Kepengawasan Non Network)";
+
+      optimisticUpdates[key] = {
+        idUnit: payload.idUnit,
+        snOperator: payload.snOperator,
+        namaOperator: payload.namaOperator,
+        sesuai: payload.sesuai,
+        status: "SUDAH",
+        evidence: evidenceText,
+        ts: Date.now()
+      };
+      localStorage.setItem("optimisticUpdates", JSON.stringify(optimisticUpdates));
+
+      // Perbarui langsung array rosterData yang sedang tampil
+      let foundInRoster = false;
+      rosterData = rosterData.map(r => {
+        if (r.date === payload.date && r.shift === payload.shift && r.snPengawas === payload.snPengawas) {
+          foundInRoster = true;
+          return {
+            ...r,
+            idUnit: payload.idUnit,
+            snOperator: payload.snOperator,
+            namaOperator: payload.namaOperator,
+            sesuai: payload.sesuai,
+            status: "SUDAH",
+            evidence: evidenceText
+          };
+        }
+        return r;
+      });
+
+      // Jika pengawas belum ada di list bulan tersebut, tambahkan sementara agar langsung terlihat
+      if (!foundInRoster && payload.date.slice(0, 7) === (document.getElementById("dashDate").value || today).slice(0, 7)) {
+        rosterData.push({
+          date: payload.date,
+          shift: payload.shift,
+          snPengawas: payload.snPengawas,
+          namaPengawas: payload.namaPengawas,
+          idUnit: payload.idUnit,
+          snOperator: payload.snOperator,
+          namaOperator: payload.namaOperator,
+          sesuai: payload.sesuai,
+          status: "SUDAH",
+          evidence: evidenceText
+        });
+      }
+
+      localStorage.setItem("rosterData", JSON.stringify(rosterData));
+
+      // Selaraskan filter dashboard ke tanggal & shift yang baru dikirim dan render instan
+      document.getElementById("dashDate").value = payload.date;
+      document.getElementById("dashShift").value = payload.shift;
+      renderDashboard();
+    }
+
     function onDashDateChange() {
       const selectedDate = document.getElementById("dashDate").value || today;
       const selectedMonth = selectedDate.slice(0, 7);
@@ -244,8 +355,12 @@
 
     async function fetchMasterAndRoster() {
       populateDatalists();
+      rosterData = applyOptimisticOverlay(rosterData);
       renderDashboard();
       if (!navigator.onLine) return;
+
+      const btnRefresh = document.getElementById("btnRefresh");
+      if (btnRefresh) btnRefresh.textContent = "↻ Memuat...";
 
       const selectedDate = document.getElementById("dashDate").value || today;
       const monthParam = selectedDate.slice(0, 7);
@@ -255,16 +370,19 @@
         const json = await res.json();
         if (json.status === "success") {
           masterKaryawan = json.karyawan;
-          rosterData = json.roster;
+          rosterData = applyOptimisticOverlay(json.roster);
           loadedMonth = json.month || monthParam;
           localStorage.setItem("masterKaryawan", JSON.stringify(masterKaryawan));
           localStorage.setItem("rosterData", JSON.stringify(rosterData));
           localStorage.setItem("loadedMonth", loadedMonth);
           populateDatalists();
           renderDashboard();
+          updateLastSyncLabel();
         }
       } catch (e) {
         console.log("Menggunakan cache offline");
+      } finally {
+        if (btnRefresh) btnRefresh.textContent = "↻ Refresh";
       }
     }
 
@@ -298,12 +416,17 @@
       if (!isRecording) {
         try {
           const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-          mediaRecorder = new MediaRecorder(stream);
+          // Gunakan bitrate 24kbps khusus suara agar ukuran file kecil & upload cepat
+          const options = MediaRecorder.isTypeSupported("audio/webm")
+            ? { mimeType: "audio/webm", audioBitsPerSecond: 24000 }
+            : { audioBitsPerSecond: 24000 };
+
+          mediaRecorder = new MediaRecorder(stream, options);
           audioChunks = [];
 
           mediaRecorder.ondataavailable = e => audioChunks.push(e.data);
           mediaRecorder.onstop = () => {
-            currentAudioBlob = new Blob(audioChunks, { type: "audio/webm" });
+            currentAudioBlob = new Blob(audioChunks, { type: mediaRecorder.mimeType || "audio/webm" });
             currentFileName = `REC_FATIGUE_${Date.now()}.webm`;
             showAudioPreview(currentAudioBlob, currentFileName);
             stream.getTracks().forEach(track => track.stop());
@@ -431,32 +554,33 @@
         fileName: currentFileName
       };
 
+      // 1. OPTIMISTIC UI: Langsung perbarui dashboard & reset form seketika tanpa menunggu jaringan
+      applyOptimisticSubmit(payload);
+      resetForm();
+      resetAudioRecording();
+      btn.disabled = false;
+      btn.textContent = "KIRIM DATA SANDI FATIGUE";
+
+      // 2. Kirim ke server di latar belakang
       if (navigator.onLine) {
+        showToast("Tercatat di Dashboard! Mengirim ke server...");
         try {
           await fetch(GAS_URL, {
             method: "POST",
             mode: "no-cors",
             body: JSON.stringify(payload)
           });
-          showToast("Berhasil dikirim ke Server!");
-          resetForm();
-          resetAudioRecording();
-          setTimeout(fetchMasterAndRoster, 2000);
+          showToast("✅ Terkirim ke Server!");
+          // Sinkronkan link Google Drive dari server setelah beberapa detik
+          setTimeout(fetchMasterAndRoster, 3500);
         } catch (err) {
           await saveToOfflineQueue(payload);
-          showToast("Disimpan offline (Gagal koneksi)");
-          resetForm();
-          resetAudioRecording();
+          showToast("Disimpan di antrean offline (Sinyal lemah)");
         }
       } else {
         await saveToOfflineQueue(payload);
-        showToast("Offline: Tersimpan di antrean HP");
-        resetForm();
-        resetAudioRecording();
+        showToast("Offline: Tercatat lokal & masuk antrean HP");
       }
-
-      btn.disabled = false;
-      btn.textContent = "KIRIM DATA SANDI FATIGUE";
     }
 
     async function syncOfflineData() {
@@ -484,7 +608,7 @@
         }
         updateQueueCount();
         showToast("Semua data offline berhasil disinkronkan!");
-        setTimeout(fetchMasterAndRoster, 2000);
+        setTimeout(fetchMasterAndRoster, 3000);
       };
     }
 
@@ -521,7 +645,7 @@
 
         const link = row.evidence && row.evidence.startsWith("http")
           ? `<a href="${row.evidence}" target="_blank" class="text-sky-400 hover:underline font-semibold">Buka Audio</a>`
-          : `<span class="text-slate-500">${row.evidence || "-"}</span>`;
+          : `<span class="text-slate-400">${row.evidence || "-"}</span>`;
 
         tbody.innerHTML += `
           <tr class="border-b border-slate-800 hover:bg-slate-800/40 transition">
@@ -559,12 +683,48 @@
       } else {
         btnDash.className = "flex-1 py-2.5 rounded-lg font-bold text-xs sm:text-sm bg-amber-500 text-slate-950 shadow transition";
         btnForm.className = "flex-1 py-2.5 rounded-lg font-bold text-xs sm:text-sm text-slate-300 hover:text-white transition";
+        if (navigator.onLine) {
+          fetchMasterAndRoster();
+        }
       }
     }
+
+    // --- AUTO REFRESH DASHBOARD ---
+    const AUTO_REFRESH_MS = 45000; // Refresh otomatis setiap 45 detik
+    let autoRefreshTimer = null;
+
+    function isDashboardActive() {
+      const dashVisible = !document.getElementById("viewDash").classList.contains("hidden");
+      return document.visibilityState === "visible" && navigator.onLine && dashVisible && !isRecording;
+    }
+
+    function startAutoRefresh() {
+      stopAutoRefresh();
+      autoRefreshTimer = setInterval(() => {
+        if (isDashboardActive()) {
+          fetchMasterAndRoster();
+        }
+      }, AUTO_REFRESH_MS);
+    }
+
+    function stopAutoRefresh() {
+      if (autoRefreshTimer) {
+        clearInterval(autoRefreshTimer);
+        autoRefreshTimer = null;
+      }
+    }
+
+    // Refresh otomatis saat pengguna kembali membuka tab/aplikasi setelah berpindah aplikasi
+    document.addEventListener("visibilitychange", () => {
+      if (isDashboardActive()) {
+        fetchMasterAndRoster();
+      }
+    });
 
     updateOnlineStatus();
     updateQueueCount();
     fetchMasterAndRoster();
+    startAutoRefresh();
   </script>
 </body>
 </html>
