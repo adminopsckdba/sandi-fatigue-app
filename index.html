@@ -60,7 +60,6 @@
     <!-- TAB 1: FORM INPUT & VOICE -->
     <div id="viewForm" class="bg-slate-800/60 border border-slate-700/80 p-5 rounded-2xl shadow-xl space-y-4 backdrop-blur">
       
-      <!-- Tanggal di atas, Shift di bawah (Lebar proporsional selaras dengan SN Pengawas) -->
       <div class="space-y-3">
         <div>
           <label class="block text-[11px] font-bold text-amber-400 uppercase tracking-wider mb-1">TANGGAL</label>
@@ -150,7 +149,7 @@
     <div id="viewDash" class="hidden bg-slate-800/60 border border-slate-700/80 p-4 rounded-2xl shadow-xl space-y-4 backdrop-blur">
       <div class="flex flex-wrap justify-between items-center gap-3 bg-slate-900 p-3.5 rounded-xl border border-slate-700/50">
         <div class="flex gap-2 items-center">
-          <input type="date" id="dashDate" onchange="renderDashboard()" class="bg-slate-950 border border-slate-700 text-white text-xs font-bold p-2 rounded-lg focus:outline-none focus:border-amber-500" />
+          <input type="date" id="dashDate" onchange="onDashDateChange()" class="bg-slate-950 border border-slate-700 text-white text-xs font-bold p-2 rounded-lg focus:outline-none focus:border-amber-500" />
           <select id="dashShift" onchange="renderDashboard()" class="bg-slate-950 border border-slate-700 text-white text-xs font-bold p-2 rounded-lg focus:outline-none focus:border-amber-500">
             <option value="DS">DS</option>
             <option value="NS">NS</option>
@@ -199,13 +198,18 @@
 
     let masterKaryawan = JSON.parse(localStorage.getItem("masterKaryawan") || "[]");
     let rosterData = JSON.parse(localStorage.getItem("rosterData") || "[]");
+    let loadedMonth = localStorage.getItem("loadedMonth") || "";
     let currentAudioBlob = null;
     let currentFileName = "";
     let mediaRecorder = null;
     let audioChunks = [];
     let isRecording = false;
 
-    const today = new Date().toISOString().split("T")[0];
+    // Gunakan tanggal lokal agar tidak mundur 1 hari karena UTC
+    const nowLocal = new Date();
+    const today = new Date(nowLocal.getTime() - (nowLocal.getTimezoneOffset() * 60000))
+      .toISOString()
+      .split("T")[0];
     document.getElementById("dateInput").value = today;
     document.getElementById("dashDate").value = today;
 
@@ -228,19 +232,34 @@
       }
     }
 
+    function onDashDateChange() {
+      const selectedDate = document.getElementById("dashDate").value || today;
+      const selectedMonth = selectedDate.slice(0, 7);
+      if (selectedMonth !== loadedMonth && navigator.onLine) {
+        fetchMasterAndRoster();
+      } else {
+        renderDashboard();
+      }
+    }
+
     async function fetchMasterAndRoster() {
       populateDatalists();
       renderDashboard();
       if (!navigator.onLine) return;
 
+      const selectedDate = document.getElementById("dashDate").value || today;
+      const monthParam = selectedDate.slice(0, 7);
+
       try {
-        const res = await fetch(GAS_URL);
+        const res = await fetch(`${GAS_URL}?month=${encodeURIComponent(monthParam)}`);
         const json = await res.json();
         if (json.status === "success") {
           masterKaryawan = json.karyawan;
           rosterData = json.roster;
+          loadedMonth = json.month || monthParam;
           localStorage.setItem("masterKaryawan", JSON.stringify(masterKaryawan));
           localStorage.setItem("rosterData", JSON.stringify(rosterData));
+          localStorage.setItem("loadedMonth", loadedMonth);
           populateDatalists();
           renderDashboard();
         }
@@ -500,7 +519,7 @@
           ? `<span class="bg-emerald-500/20 border border-emerald-500/50 text-emerald-400 px-2.5 py-1 rounded-lg font-bold">SUDAH</span>`
           : `<span class="bg-rose-500/20 border border-rose-500/50 text-rose-400 px-2.5 py-1 rounded-lg font-bold">BELUM</span>`;
 
-        const link = row.evidence.startsWith("http")
+        const link = row.evidence && row.evidence.startsWith("http")
           ? `<a href="${row.evidence}" target="_blank" class="text-sky-400 hover:underline font-semibold">Buka Audio</a>`
           : `<span class="text-slate-500">${row.evidence || "-"}</span>`;
 
